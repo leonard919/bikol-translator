@@ -1,0 +1,217 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Bikol Translator (Virac)</title>
+  <link href="https://cdn.jsdelivr.net/npm/bootstrap@5.3.3/dist/css/bootstrap.min.css" rel="stylesheet">
+  <style>
+    #src { min-height: 190px; resize: vertical; }
+    #out { min-height: 190px; white-space: pre-wrap; font-size: 1.05rem; }
+    #out.placeholder { color: #6c757d; }
+  </style>
+</head>
+<body class="bg-light">
+  <nav class="navbar navbar-dark bg-primary mb-4">
+    <div class="container">
+      <span class="navbar-brand mb-0 h1">Bikol Translator</span>
+      <span class="navbar-text text-white-50 small">Virac (Southern Catanduanes) Bikol &#8644; English / Tagalog</span>
+    </div>
+  </nav>
+
+  <main class="container pb-5">
+    <div id="alert" class="alert alert-danger d-none" role="alert"></div>
+
+    <div class="row g-3">
+      <div class="col-md-6">
+        <div class="card shadow-sm h-100">
+          <div class="card-header"><select id="srcLang" class="form-select" aria-label="Source language"></select></div>
+          <div class="card-body">
+            <textarea id="src" class="form-control" maxlength="600" placeholder="Type or paste text..."></textarea>
+            <div class="d-flex justify-content-between align-items-center mt-2 small text-muted">
+              <span><span id="count">0</span>/600</span>
+              <div class="form-check form-switch mb-0">
+                <input class="form-check-input" type="checkbox" id="auto">
+                <label class="form-check-label" for="auto">Translate as I type</label>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <div class="col-md-6">
+        <div class="card shadow-sm h-100">
+          <div class="card-header">
+            <div class="input-group">
+              <button id="swap" class="btn btn-outline-secondary" type="button" title="Swap languages">&#8644;</button>
+              <select id="tgtLang" class="form-select" aria-label="Target language"></select>
+            </div>
+          </div>
+          <div class="card-body">
+            <div id="out" class="placeholder" aria-live="polite">The translation appears here</div>
+          </div>
+          <div class="card-footer d-flex flex-wrap gap-2 align-items-center">
+            <span id="conf" class="badge bg-secondary d-none"></span>
+            <span id="lat" class="small text-muted"></span>
+            <div class="ms-auto d-flex gap-2">
+              <button id="copy" class="btn btn-sm btn-outline-primary" disabled>Copy</button>
+              <button id="report" class="btn btn-sm btn-outline-danger" disabled>Report Inaccurate Translation</button>
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <div class="text-center mt-4">
+      <button id="go" class="btn btn-primary btn-lg px-5">Translate</button>
+      <div class="small text-muted mt-2">Ctrl + Enter also works</div>
+    </div>
+  </main>
+
+  <!-- Feedback modal -->
+  <div class="modal fade" id="fbModal" tabindex="-1" aria-hidden="true">
+    <div class="modal-dialog"><div class="modal-content">
+      <div class="modal-header">
+        <h5 class="modal-title">Report inaccurate translation</h5>
+        <button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="Close"></button>
+      </div>
+      <div class="modal-body">
+        <label class="form-label small text-muted">Original text</label>
+        <div id="fbSource" class="form-control mb-3 bg-light" style="white-space:pre-wrap"></div>
+        <label class="form-label small text-muted">Model output</label>
+        <div id="fbOutput" class="form-control mb-3 bg-light" style="white-space:pre-wrap"></div>
+        <label class="form-label" for="fbSuggest">Correct translation (optional)</label>
+        <textarea id="fbSuggest" class="form-control mb-3" rows="2"></textarea>
+        <label class="form-label" for="fbComment">What was wrong? (optional)</label>
+        <textarea id="fbComment" class="form-control" rows="2"></textarea>
+      </div>
+      <div class="modal-footer">
+        <button type="button" class="btn btn-secondary" data-bs-dismiss="modal">Cancel</button>
+        <button type="button" id="fbSend" class="btn btn-danger">Submit report</button>
+      </div>
+    </div></div>
+  </div>
+
+  <div class="toast-container position-fixed bottom-0 end-0 p-3">
+    <div id="toast" class="toast text-bg-dark" role="status"><div class="toast-body" id="toastBody"></div></div>
+  </div>
+
+  <script src="https://cdn.jsdelivr.net/npm/bootstrap@5.3.3/dist/js/bootstrap.bundle.min.js"></script>
+  <script>
+    const $ = id => document.getElementById(id);
+    let last = null, reqId = 0, timer = null;
+    const prev = {};
+
+    // Relative URLs ("api/...") so the page also works behind a proxy such as Colab's.
+    async function api(path, body) {
+      const res = await fetch(path, body
+        ? {method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify(body)} : {});
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(data.message || res.statusText);
+      return data;
+    }
+    const showError = msg => { $("alert").textContent = msg; $("alert").classList.toggle("d-none", !msg); };
+    const toast = msg => { $("toastBody").textContent = msg; bootstrap.Toast.getOrCreateInstance($("toast")).show(); };
+
+    function clearOutput() {
+      last = null;
+      $("out").textContent = "The translation appears here";
+      $("out").classList.add("placeholder");
+      $("conf").classList.add("d-none");
+      $("lat").textContent = "";
+      $("copy").disabled = $("report").disabled = true;
+    }
+
+    function render(r) {
+      $("out").textContent = r.translated_text;            // textContent: never inject model output as HTML
+      $("out").classList.remove("placeholder");
+      const c = r.confidence_score;
+      $("conf").textContent = c == null ? "confidence n/a" : `confidence ${Math.round(c * 100)}%`;
+      // Colour bands are only a visual hint (not calibrated probabilities).
+      $("conf").className = "badge " + (c == null ? "bg-secondary" : c >= 0.75 ? "bg-success" : c >= 0.5 ? "bg-warning text-dark" : "bg-danger");
+      $("lat").textContent = `${r.inference_latency_ms} ms`;
+      $("copy").disabled = $("report").disabled = false;
+    }
+
+    async function translate() {
+      const text = $("src").value.trim();
+      if (!text) { clearOutput(); return; }
+      const payload = {source_text: text, source_lang: $("srcLang").value, target_lang: $("tgtLang").value};
+      const id = ++reqId;
+      showError("");
+      $("go").disabled = true; $("go").textContent = "Translating...";
+      try {
+        const r = await api("api/v1/translate", payload);
+        if (id !== reqId) return;                          // a newer request is in flight
+        last = {...payload, model_translation: r.translated_text, confidence_score: r.confidence_score};
+        render(r);
+      } catch (e) {
+        if (id === reqId) showError(e.message);
+      } finally {
+        if (id === reqId) { $("go").disabled = false; $("go").textContent = "Translate"; }
+      }
+    }
+
+    function langChanged(changed, other) {
+      if ($(changed).value === $(other).value) $(other).value = prev[changed];   // never allow the same language twice
+      prev.srcLang = $("srcLang").value; prev.tgtLang = $("tgtLang").value;
+      clearOutput();
+      if ($("auto").checked) translate();
+    }
+
+    async function copyText() {
+      const text = $("out").textContent;
+      try { await navigator.clipboard.writeText(text); }
+      catch {                                              // fallback for iframes / older browsers
+        const t = document.createElement("textarea");
+        t.value = text; document.body.appendChild(t); t.select(); document.execCommand("copy"); t.remove();
+      }
+      toast("Copied to clipboard");
+    }
+
+    async function sendFeedback() {
+      try {
+        await api("api/v1/feedback", {...last,
+          suggested_translation: $("fbSuggest").value.trim() || null,
+          comment: $("fbComment").value.trim() || null});
+        bootstrap.Modal.getInstance($("fbModal")).hide();
+        toast("Thanks! Your report was saved.");
+      } catch (e) { toast("Could not save the report: " + e.message); }
+    }
+
+    async function init() {
+      try {
+        const langs = await api("api/v1/languages");
+        for (const id of ["srcLang", "tgtLang"]) for (const l of langs) $(id).add(new Option(l.name, l.code));
+        $("srcLang").value = "bcl_South"; $("tgtLang").value = "eng_Latn";
+        prev.srcLang = "bcl_South"; prev.tgtLang = "eng_Latn";
+      } catch (e) { showError("Cannot reach the translation API: " + e.message); }
+    }
+
+    $("go").onclick = translate;
+    $("srcLang").onchange = () => langChanged("srcLang", "tgtLang");
+    $("tgtLang").onchange = () => langChanged("tgtLang", "srcLang");
+    $("swap").onclick = () => {
+      const s = $("srcLang").value, t = $("tgtLang").value;
+      $("srcLang").value = t; $("tgtLang").value = s;
+      prev.srcLang = t; prev.tgtLang = s;
+      if (last) $("src").value = last.model_translation;   // the output becomes the new input
+      clearOutput();
+      if ($("src").value.trim()) translate();
+    };
+    $("copy").onclick = copyText;
+    $("report").onclick = () => {
+      $("fbSource").textContent = last.source_text; $("fbOutput").textContent = last.model_translation;
+      $("fbSuggest").value = ""; $("fbComment").value = "";
+      bootstrap.Modal.getOrCreateInstance($("fbModal")).show();
+    };
+    $("fbSend").onclick = sendFeedback;
+    $("src").addEventListener("input", () => {
+      $("count").textContent = $("src").value.length;
+      if ($("auto").checked) { clearTimeout(timer); timer = setTimeout(translate, 600); }
+    });
+    $("src").addEventListener("keydown", e => { if (e.ctrlKey && e.key === "Enter") translate(); });
+    init();
+  </script>
+</body>
+</html>

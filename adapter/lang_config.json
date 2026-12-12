@@ -1,0 +1,20 @@
+{
+  "base_model": "facebook/nllb-200-distilled-600M",
+  "lang_token": {
+    "eng_Latn": "eng_Latn",
+    "tgl_Latn": "tgl_Latn",
+    "bcl_South": "ceb_Latn"
+  },
+  "max_len": 64,
+  "lora": {
+    "r": 16,
+    "alpha": 32,
+    "dropout": 0.05,
+    "target_modules": [
+      "q_proj",
+      "v_proj"
+    ]
+  },
+  "best_epoch": 20,
+  "best_val_loss": 1.2392233260472616
+}
